@@ -1,0 +1,214 @@
+Aquí tienes la implementación exacta del **Controller**, **Mapper**, **Service** y **ServiceImpl** siguiendo estrictamente los lineamientos arquitectónicos de Coppel, las versiones especificadas (Java 25, Spring Boot 4.0.6) y los **Requisitos Críticos** (omisión de `@RequestHeader` en el Controller, orquestación secuencial y mapeo estructurado).
+
+### 1. Controller (`EligibilityCheckTermController.java`)
+Se omite la inyección manual de cabeceras (`consumerRequestId`, `token`, `tracingId`) ya que el `TransactionInboundInterceptor` gestiona este contexto automáticamente.
+
+```java
+package com.coppel.controller;
+
+import com.coppel.dto.inbound.EvaluateEligibilityCheckTermRequest;
+import com.coppel.dto.inbound.EvaluateEligibilityCheckTermResponse;
+import com.coppel.dto.response.Response;
+import com.coppel.service.EligibilityCheckTermService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@Slf4j
+@RestController
+@RequestMapping("/evaluate")
+@RequiredArgsConstructor
+public class EligibilityCheckTermController {
+
+    private final EligibilityCheckTermService eligibilityCheckTermService;
+
+    @PostMapping
+    public ResponseEntity<Response<EvaluateEligibilityCheckTermResponse>> evaluate(
+            @Valid @RequestBody EvaluateEligibilityCheckTermRequest request) {
+        
+        log.info("Received request to evaluate eligibility check term for partyID: {}", 
+                 request.getParty() != null ? request.getParty().getPartyID() : "UNKNOWN");
+        
+        Response<EvaluateEligibilityCheckTermResponse> response = eligibilityCheckTermService.evaluateEligibility(request);
+        
+        log.info("Successfully evaluated eligibility check term");
+        return ResponseEntity.ok(response);
+    }
+}
+```
+
+### 2. Mapper (`EligibilityCheckTermMapper.java`)
+Implementación concreta como componente de Spring para transformar los DTOs entre las capas y envolver la respuesta final con la metadata corporativa.
+
+```java
+package com.coppel.mapper;
+
+import com.coppel.dto.inbound.EvaluateEligibilityCheckTermRequest;
+import com.coppel.dto.inbound.EvaluateEligibilityCheckTermResponse;
+import com.coppel.dto.outbound.CreditLineFacilityRequest;
+import com.coppel.dto.outbound.CreditLineFacilityResponse;
+import com.coppel.dto.outbound.EvaluateEligibilityProxyRequest;
+import com.coppel.dto.outbound.EvaluateEligibilityProxyResponse;
+import com.coppel.dto.outbound.PartyReferenceDataRequest;
+import com.coppel.dto.outbound.PartyReferenceDataResponse;
+import com.coppel.dto.response.Response;
+import com.coppel.util.Meta;
+import org.springframework.stereotype.Component;
+
+@Component
+public class EligibilityCheckTermMapper {
+
+    public CreditLineFacilityRequest mapToCreditLineReq(EvaluateEligibilityCheckTermRequest req) {
+        CreditLineFacilityRequest creditReq = new CreditLineFacilityRequest();
+        if (req.getParty() != null) {
+            creditReq.setPartyId(req.getParty().getPartyID());
+        }
+        // Mapeo adicional de campos requeridos por CreditLineFacility
+        return creditReq;
+    }
+
+    public PartyReferenceDataRequest mapToPartyReq(EvaluateEligibilityCheckTermRequest req) {
+        PartyReferenceDataRequest partyReq = new PartyReferenceDataRequest();
+        if (req.getParty() != null) {
+            partyReq.setPartyId(req.getParty().getPartyID());
+        }
+        // Mapeo adicional de campos requeridos por PartyReferenceData
+        return partyReq;
+    }
+
+    public EvaluateEligibilityProxyRequest mapToProxyReq(
+            EvaluateEligibilityCheckTermRequest req, 
+            CreditLineFacilityResponse clRes, 
+            PartyReferenceDataResponse pRes) {
+        
+        EvaluateEligibilityProxyRequest proxyReq = new EvaluateEligibilityProxyRequest();
+        proxyReq.setOriginalRequest(req);
+        proxyReq.setCreditLineData(clRes);
+        proxyReq.setPartyData(pRes);
+        // Agregación de datos para el motor de reglas (BRM)
+        return proxyReq;
+    }
+
+    public Response<EvaluateEligibilityCheckTermResponse> mapToInternalResponse(
+            EvaluateEligibilityProxyResponse proxyResponse, 
+            Meta metaInstance) {
+        
+        EvaluateEligibilityCheckTermResponse data = new EvaluateEligibilityCheckTermResponse();
+        data.setEligibilityCheckTerm(proxyResponse.getEligibilityCheckTerm());
+        
+        Response<EvaluateEligibilityCheckTermResponse> response = new Response<>();
+        response.setMeta(metaInstance);
+        response.setData(data);
+        
+        return response;
+    }
+}
+```
+
+### 3. Service Interface (`EligibilityCheckTermService.java`)
+
+```java
+package com.coppel.service;
+
+import com.coppel.dto.inbound.EvaluateEligibilityCheckTermRequest;
+import com.coppel.dto.inbound.EvaluateEligibilityCheckTermResponse;
+import com.coppel.dto.response.Response;
+
+public interface EligibilityCheckTermService {
+    
+    Response<EvaluateEligibilityCheckTermResponse> evaluateEligibility(EvaluateEligibilityCheckTermRequest request);
+    
+}
+```
+
+### 4. Service Implementation (`EligibilityCheckTermServiceImpl.java`)
+Orquesta las llamadas a los clientes Feign de forma secuencial, manejando las excepciones y utilizando el contexto inyectado (`MetaRS`) para la trazabilidad.
+
+```java
+package com.coppel.service.impl;
+
+import com.coppel.client.CreditLineFacilityClient;
+import com.coppel.client.EvaluateEligibilityProxyClient;
+import com.coppel.client.PartyReferenceDataClient;
+import com.coppel.config.MetaRS;
+import com.coppel.dto.inbound.EvaluateEligibilityCheckTermRequest;
+import com.coppel.dto.inbound.EvaluateEligibilityCheckTermResponse;
+import com.coppel.dto.outbound.CreditLineFacilityRequest;
+import com.coppel.dto.outbound.CreditLineFacilityResponse;
+import com.coppel.dto.outbound.EvaluateEligibilityProxyRequest;
+import com.coppel.dto.outbound.EvaluateEligibilityProxyResponse;
+import com.coppel.dto.outbound.PartyReferenceDataRequest;
+import com.coppel.dto.outbound.PartyReferenceDataResponse;
+import com.coppel.dto.response.Response;
+import com.coppel.exception.ExternalServiceException;
+import com.coppel.mapper.EligibilityCheckTermMapper;
+import com.coppel.service.EligibilityCheckTermService;
+import feign.FeignException;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class EligibilityCheckTermServiceImpl implements EligibilityCheckTermService {
+
+    private final CreditLineFacilityClient creditLineFacilityClient;
+    private final PartyReferenceDataClient partyReferenceDataClient;
+    private final EvaluateEligibilityProxyClient evaluateEligibilityProxyClient;
+    private final EligibilityCheckTermMapper mapper;
+    private final MetaRS metaRS; // Bean Request-Scoped que contiene la metadata del interceptor
+
+    @Override
+    public Response<EvaluateEligibilityCheckTermResponse> evaluateEligibility(EvaluateEligibilityCheckTermRequest request) {
+        try {
+            log.info("Starting eligibility evaluation orchestration");
+
+            // Step 1 & 2: Credit Line Facility
+            log.debug("Mapping request to CreditLineFacilityRequest");
+            CreditLineFacilityRequest creditReq = mapper.mapToCreditLineReq(request);
+            
+            log.info("Calling external service: CreditLineFacilityClient");
+            CreditLineFacilityResponse creditRes = creditLineFacilityClient.retrieveCreditLine(creditReq);
+            log.debug("Received response from CreditLineFacilityClient");
+
+            // Step 3 & 4: Party Reference Data
+            log.debug("Mapping request to PartyReferenceDataRequest");
+            PartyReferenceDataRequest partyReq = mapper.mapToPartyReq(request);
+            
+            log.info("Calling external service: PartyReferenceDataClient");
+            PartyReferenceDataResponse partyRes = partyReferenceDataClient.retrieveParty(partyReq);
+            log.debug("Received response from PartyReferenceDataClient");
+
+            // Step 5 & 6: Evaluate Eligibility Proxy (BRM)
+            log.debug("Aggregating data and mapping to EvaluateEligibilityProxyRequest");
+            EvaluateEligibilityProxyRequest proxyReq = mapper.mapToProxyReq(request, creditRes, partyRes);
+            
+            log.info("Calling external service: EvaluateEligibilityProxyClient");
+            EvaluateEligibilityProxyResponse proxyRes = evaluateEligibilityProxyClient.evaluateEligibility(proxyReq);
+            log.debug("Received response from EvaluateEligibilityProxyClient");
+
+            // Step 7: Map final response
+            log.info("Mapping final proxy response to internal corporate envelope");
+            return mapper.mapToInternalResponse(proxyRes, metaRS.getMeta());
+
+        } catch (FeignException e) {
+            log.error("Feign client error during orchestration: [Status: {}] - {}", e.status(), e.getMessage(), e);
+            throw new ExternalServiceException("Error communicating with external service", e);
+        } catch (Exception e) {
+            log.error("Unexpected error during eligibility evaluation: {}", e.getMessage(), e);
+            throw new ExternalServiceException("Unexpected error during orchestration", e);
+        }
+    }
+}
+```
+
+### Notas de Implementación:
+1. **Trazabilidad Limpia**: El `Controller` no se contamina con parámetros de headers. El `TransactionInboundInterceptor` (ya configurado en tu arquitectura) intercepta la petición, extrae el `consumerRequestId` y `token`, genera el `tracingId` y lo guarda en el `MetaRS` y el `MDC`.
+2. **Orquestación Segura**: El `ServiceImpl` captura `FeignException` y lo envuelve en un `ExternalServiceException`, el cual será capturado por tu `GlobalExceptionHandler` para devolver un HTTP 500/408 estructurado.
+3. **Java 25 & Spring Boot 4.0.6**: Se utilizan las anotaciones de `jakarta.validation.*` y las características modernas de inyección por constructor (`@RequiredArgsConstructor` de Lombok).

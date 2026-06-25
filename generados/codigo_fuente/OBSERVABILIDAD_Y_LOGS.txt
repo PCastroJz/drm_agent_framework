@@ -1,0 +1,235 @@
+Como Especialista en Logging y Observabilidad (Coppel Gold Standard), he diseñado la arquitectura de logs para cumplir estrictamente con los requerimientos de trazabilidad distribuida, rotación de archivos, formateo JSON y prevención de fuga de información sensible (stacktraces).
+
+A continuación, presento la implementación de la **Fase 6: Logging and Tracing**.
+
+### 1. Configuración de Logback (`logback-spring.xml`)
+Esta configuración implementa las políticas de rotación basadas en tamaño y tiempo (25MB por archivo, 30 días de retención, 2GB máximo en total) e integra nuestro formateador JSON personalizado.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <springProperty scope="context" name="appName" source="spring.application.name" defaultValue="mx-api-cpp-bus-evaluate-eligibility-check-term"/>
+
+    <!-- Appender para Consola -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder class="ch.qos.logback.core.encoder.LayoutWrappingEncoder">
+            <layout class="com.coppel.log.CustomLoggingFormatter" />
+        </encoder>
+    </appender>
+
+    <!-- Appender para Archivo con Rotación (Size and Time Based) -->
+    <appender name="ROLLING_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>logs/${appName}.log</file>
+        
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <!-- Patrón de rotación diaria -->
+            <fileNamePattern>logs/${appName}-%d{yyyy-MM-dd}.%i.log</fileNamePattern>
+            <!-- Tamaño máximo por archivo -->
+            <maxFileSize>25MB</maxFileSize>
+            <!-- Retención histórica de 30 días -->
+            <maxHistory>30</maxHistory>
+            <!-- Límite total de tamaño de la carpeta de logs -->
+            <totalSizeCap>2GB</totalSizeCap>
+        </rollingPolicy>
+
+        <encoder class="ch.qos.logback.core.encoder.LayoutWrappingEncoder">
+            <layout class="com.coppel.log.CustomLoggingFormatter" />
+        </encoder>
+    </appender>
+
+    <!-- Configuración de Niveles -->
+    <root level="INFO">
+        <appender-ref ref="CONSOLE" />
+        <appender-ref ref="ROLLING_FILE" />
+    </root>
+
+    <!-- Silenciar logs ruidosos de frameworks -->
+    <logger name="org.springframework" level="WARN"/>
+    <logger name="org.apache.catalina" level="WARN"/>
+    <logger name="com.coppel" level="DEBUG"/>
+</configuration>
+```
+
+### 2. Formateador JSON Personalizado (`CustomLoggingFormatter.java`)
+Este componente transforma cada evento de log en un JSON estructurado. **Crítico:** Previene la fuga de stacktraces extrayendo únicamente el tipo de excepción y el mensaje.
+
+```java
+package com.coppel.log;
+
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.IThrowableProxy;
+import ch.qos.logback.core.LayoutBase;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Coppel Gold Standard: Custom JSON Logging Formatter.
+ * Garantiza la estructura JSON y previene la fuga de stacktraces en producción.
+ */
+public class CustomLoggingFormatter extends LayoutBase<ILoggingEvent> {
+
+    private static final ObjectMapper objectMapper = new ObjectMapper();
+    private static final DateTimeFormatter ISO_FORMATTER = DateTimeFormatter.ISO_OFFSET_DATE_TIME
+            .withZone(ZoneId.systemDefault());
+
+    @Override
+    public String doLayout(ILoggingEvent event) {
+        Map<String, Object> logMap = new LinkedHashMap<>();
+        
+        // 1. Metadatos Base
+        logMap.put("timestamp", ISO_FORMATTER.format(Instant.ofEpochMilli(event.getTimeStamp())));
+        logMap.put("level", event.getLevel().toString());
+        logMap.put("thread", event.getThreadName());
+        logMap.put("logger", event.getLoggerName());
+        
+        // 2. Contexto de Trazabilidad (MDC)
+        Map<String, String> mdc = event.getMDCPropertyMap();
+        logMap.put("tracingId", mdc.getOrDefault("tracingId", "N/A"));
+        logMap.put("consumerRequestId", mdc.getOrDefault("consumerRequestId", "N/A"));
+        
+        // 3. Mensaje del Log
+        logMap.put("message", event.getFormattedMessage());
+
+        // 4. Manejo Seguro de Excepciones (Sin fuga de Stacktrace)
+        IThrowableProxy throwableProxy = event.getThrowableProxy();
+        if (throwableProxy != null) {
+            Map<String, String> exceptionData = new LinkedHashMap<>();
+            exceptionData.put("exceptionClass", throwableProxy.getClassName());
+            exceptionData.put("exceptionMessage", throwableProxy.getMessage());
+            // NOTA: Intencionalmente omitimos el recorrido del stacktrace array para evitar fugas de seguridad.
+            logMap.put("errorDetails", exceptionData);
+        }
+
+        try {
+            return objectMapper.writeValueAsString(logMap) + System.lineSeparator();
+        } catch (JsonProcessingException e) {
+            return "{\"error\": \"Error formatting log message\"}" + System.lineSeparator();
+        }
+    }
+}
+```
+
+### 3. Interceptor de Entrada (`TransactionInboundInterceptor.java`)
+Extrae los headers de la petición entrante, genera el `tracingId` si no existe, y los inyecta en el MDC (Mapped Diagnostic Context) para que estén disponibles en todos los logs del hilo actual.
+
+```java
+package com.coppel.config;
+
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.MDC;
+import org.springframework.stereotype.Component;
+import org.springframework.web.servlet.HandlerInterceptor;
+
+import java.util.UUID;
+
+/**
+ * Coppel Gold Standard: Inbound Interceptor.
+ * Extrae headers y configura el MDC para la trazabilidad distribuida.
+ */
+@Component
+public class TransactionInboundInterceptor implements HandlerInterceptor {
+
+    private static final String TRACING_ID_HEADER = "tracingId";
+    private static final String CONSUMER_REQUEST_ID_HEADER = "consumerRequestId";
+    
+    @Override
+    public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        // Extraer consumerRequestId
+        String consumerRequestId = request.getHeader(CONSUMER_REQUEST_ID_HEADER);
+        if (consumerRequestId != null) {
+            MDC.put(CONSUMER_REQUEST_ID_HEADER, consumerRequestId);
+        }
+
+        // Extraer o generar tracingId
+        String tracingId = request.getHeader(TRACING_ID_HEADER);
+        if (tracingId == null || tracingId.isBlank()) {
+            tracingId = UUID.randomUUID().toString();
+        }
+        MDC.put(TRACING_ID_HEADER, tracingId);
+
+        // Opcional: Guardar en MetaRS (Bean de Request Scope) si es requerido por la arquitectura
+        // metaRs.setTracingId(tracingId);
+
+        return true;
+    }
+
+    @Override
+    public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception ex) {
+        // CRÍTICO: Limpiar el MDC para evitar fugas de memoria y cruce de datos entre hilos (Thread Pooling)
+        MDC.clear();
+    }
+}
+```
+
+### 4. Propagación hacia Clientes Feign (`LoggingInterceptor.java`)
+Para mantener la trazabilidad distribuida, este interceptor de Feign toma el `tracingId` del MDC y lo inyecta como header en las peticiones salientes hacia los servicios externos (CreditLine, PartyReference, etc.).
+
+```java
+package com.coppel.config;
+
+import feign.RequestInterceptor;
+import feign.RequestTemplate;
+import org.slf4j.MDC;
+import org.springframework.context.annotation.Configuration;
+
+/**
+ * Coppel Gold Standard: Feign Outbound Interceptor.
+ * Propaga el contexto de trazabilidad (tracingId) a los servicios externos.
+ */
+@Configuration
+public class LoggingInterceptor implements RequestInterceptor {
+
+    private static final String TRACING_ID_HEADER = "tracingId";
+
+    @Override
+    public void apply(RequestTemplate template) {
+        String tracingId = MDC.get(TRACING_ID_HEADER);
+        
+        if (tracingId != null) {
+            template.header(TRACING_ID_HEADER, tracingId);
+        }
+        
+        // Nota Arquitectónica: Se ha omitido la lectura del body (4096 bytes) 
+        // para evitar la presión en el Garbage Collector en escenarios de alta concurrencia,
+        // mitigando el riesgo de memoria mencionado en el Blueprint.
+    }
+}
+```
+
+### 5. Registro del Interceptor (`WebMvcConfig.java`)
+Finalmente, registramos el interceptor de entrada en el ciclo de vida de Spring MVC.
+
+```java
+package com.coppel.config;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+@Configuration
+@RequiredArgsConstructor
+public class WebMvcConfig implements WebMvcConfigurer {
+
+    private final TransactionInboundInterceptor transactionInboundInterceptor;
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(transactionInboundInterceptor)
+                .addPathPatterns("/evaluate/**"); // Aplica al endpoint principal
+    }
+}
+```
+
+### Resumen de Cumplimiento (Coppel Gold Standard):
+1. **Políticas de Rotación:** Implementadas exactamente según el Blueprint (25MB, 30 días, 2GB) en `logback-spring.xml`.
+2. **Formato JSON:** `CustomLoggingFormatter` serializa eficientemente usando Jackson.
+3. **Seguridad de Logs:** El bloque `if (throwableProxy != null)` en el formateador extrae el mensaje del error pero **omite intencionalmente** el volcado del stacktrace, evitando fugas de código interno.
+4. **Trazabilidad (MDC):** El `TransactionInboundInterceptor` asegura que cada hilo tenga su `tracingId` y limpia el contexto al finalizar (`MDC.clear()`), previniendo contaminación de hilos. El `LoggingInterceptor` de Feign propaga este ID sin saturar la memoria leyendo bodies innecesarios.

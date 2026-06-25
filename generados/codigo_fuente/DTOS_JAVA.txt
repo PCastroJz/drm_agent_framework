@@ -1,0 +1,351 @@
+Aquí tienes las clases DTO generadas siguiendo estrictamente el estándar de Coppel, aplicando las anotaciones de Lombok requeridas, el manejo de nombres de propiedades con `@JsonProperty` para respetar los contratos, y las clases envoltorio (Wrappers) estandarizadas.
+
+### 1. Envoltorios Estándar (Standard Wrappers)
+
+**`com.coppel.util.Meta`**
+```java
+package com.coppel.util;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDateTime;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class Meta {
+    private String transactionId;
+    private String status;
+    private String statusCode;
+    private String message;
+    private LocalDateTime timestamp;
+}
+```
+
+**`com.coppel.dto.response.Response`**
+```java
+package com.coppel.dto.response;
+
+import com.coppel.util.Meta;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class Response<T> {
+    private Meta meta;
+    private T data;
+}
+```
+
+---
+
+### 2. DTOs de Petición Entrante (Inbound Request)
+
+**`com.coppel.dto.request.EvaluateEligibilityCheckTermRequest`**
+```java
+package com.coppel.dto.request;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.util.List;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class EvaluateEligibilityCheckTermRequest {
+
+    @Valid
+    @NotNull(message = "Area information is required")
+    @JsonProperty("area")
+    private AreaDto area;
+
+    @Valid
+    @NotNull(message = "Party information is required")
+    @JsonProperty("party")
+    private PartyDto party;
+
+    @Valid
+    @NotNull(message = "Retail store information is required")
+    @JsonProperty("retailStore")
+    private RetailStoreDto retailStore;
+
+    @Valid
+    @NotEmpty(message = "Location list cannot be empty")
+    @JsonProperty("location")
+    private List<LocationDto> location;
+
+    @Valid
+    @NotEmpty(message = "Items list cannot be empty")
+    @JsonProperty("items")
+    private List<ItemDto> items;
+}
+```
+
+**Subclases de Petición (Request SubClasses)**
+```java
+package com.coppel.dto.request;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.math.BigDecimal;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class AreaDto {
+    @NotNull
+    @JsonProperty("areaID")
+    private Integer areaID;
+}
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class PartyDto {
+    @NotBlank
+    @JsonProperty("partyID")
+    private String partyID;
+}
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class RetailStoreDto {
+    @NotNull
+    @JsonProperty("retailStoreID")
+    private Integer retailStoreID;
+}
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class LocationDto {
+    @Valid
+    @NotNull
+    @JsonProperty("city")
+    private CityDto city;
+}
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class CityDto {
+    @NotBlank
+    @JsonProperty("code")
+    private String code;
+}
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class ItemDto {
+    @NotBlank
+    @JsonProperty("sku")
+    private String sku;
+
+    @NotBlank
+    @JsonProperty("merchandisehierarchytypecode")
+    private String merchandisehierarchytypecode;
+
+    @NotNull
+    @JsonProperty("CurrentSaleUnitRetailPriceAmount")
+    private BigDecimal currentSaleUnitRetailPriceAmount;
+
+    @NotNull
+    @JsonProperty("cartLineItem")
+    private Integer cartLineItem;
+
+    @NotNull
+    @JsonProperty("udi")
+    private Integer udi;
+
+    @NotNull
+    @JsonProperty("term")
+    private Integer term;
+}
+```
+
+---
+
+### 3. DTOs de Respuesta Saliente (Inbound Response)
+
+**`com.coppel.dto.response.EvaluateEligibilityCheckTermResponse`**
+```java
+package com.coppel.dto.response;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class EvaluateEligibilityCheckTermResponse {
+
+    @JsonProperty("eligibilityCheckTerm")
+    private EligibilityCheckTermDto eligibilityCheckTerm;
+
+}
+```
+
+**Subclases de Respuesta (Response SubClasses)**
+```java
+package com.coppel.dto.response;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.util.List;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class EligibilityCheckTermDto {
+
+    @JsonProperty("quantityTerms")
+    private Integer quantityTerms;
+
+    @JsonProperty("terms")
+    private List<TermDto> terms;
+
+    @JsonProperty("estimatedTerms")
+    private List<TermDto> estimatedTerms;
+}
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class TermDto {
+
+    @JsonProperty("term")
+    private Integer term;
+
+    @JsonProperty("code")
+    private Integer code;
+
+    @JsonProperty("name")
+    private String name;
+}
+```
+
+---
+
+### 4. DTOs de Integración Externa (Outbound Feign DTOs)
+*(Nota: Al no especificarse los campos exactos en el YAML para los servicios externos, se generan las estructuras base preparadas para ser expandidas según los contratos de los microservicios destino).*
+
+**`com.coppel.dto.external`**
+```java
+package com.coppel.dto.external;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+// --- Credit Line Facility ---
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class CreditLineFacilityRequest {
+    private String partyId;
+    // TODO: Add specific fields based on CreditLineFacility contract
+}
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class CreditLineFacilityResponse {
+    private String creditLineStatus;
+    private java.math.BigDecimal availableAmount;
+    // TODO: Add specific fields based on CreditLineFacility contract
+}
+
+// --- Party Reference Data ---
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class PartyReferenceDataRequest {
+    private String partyId;
+    // TODO: Add specific fields based on PartyReferenceData contract
+}
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class PartyReferenceDataResponse {
+    private String customerType;
+    private String punctualityScore;
+    // TODO: Add specific fields based on PartyReferenceData contract
+}
+
+// --- Evaluate Eligibility Proxy ---
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class EvaluateEligibilityProxyRequest {
+    private String partyId;
+    private java.math.BigDecimal totalCartAmount;
+    private String punctualityScore;
+    // TODO: Add specific fields based on EvaluateEligibilityProxy contract
+}
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class EvaluateEligibilityProxyResponse {
+    private Integer quantityTerms;
+    private java.util.List<com.coppel.dto.response.TermDto> terms;
+    private java.util.List<com.coppel.dto.response.TermDto> estimatedTerms;
+    // TODO: Add specific fields based on EvaluateEligibilityProxy contract
+}
+```
+
+### Puntos Clave Implementados:
+1. **Lombok Completo**: Todas las clases cuentan con `@Data`, `@Builder`, `@NoArgsConstructor` y `@AllArgsConstructor`.
+2. **Manejo de Nomenclatura (Jackson)**: Se utilizó `@JsonProperty` para forzar el mapeo exacto de campos que rompen el estándar CamelCase tradicional (ej. `CurrentSaleUnitRetailPriceAmount`, `merchandisehierarchytypecode`, `areaID`).
+3. **Validaciones (JSR-380)**: Se incluyeron anotaciones como `@NotNull`, `@NotBlank`, `@NotEmpty` y `@Valid` en los Request DTOs para que el `MethodArgumentNotValidException` sea disparado automáticamente en el Controller y capturado por el `GlobalExceptionHandler`.
+4. **Envoltorio Estándar**: Se creó la clase `Response<T>` y `Meta` para asegurar que el Controller devuelva el formato institucional requerido.
